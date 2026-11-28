@@ -28,7 +28,7 @@ st.set_page_config(
 )
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-DATA_PATH = ROOT_DIR / "data" / "DataCapcut.csv"
+DATA_PATH = ROOT_DIR / "data" / "DataCapcut_3kelas.csv"
 MODEL_PATH = ROOT_DIR / "naive_bayes_model.pkl"
 TFIDF_PATH = ROOT_DIR / "tfidf.pkl"
 
@@ -633,32 +633,47 @@ def top_words(text: str, limit: int = 12):
 
 
 @st.cache_data(show_spinner=False)
+
+@st.cache_data(show_spinner=False)
 def evaluate_model(content: tuple, labels: tuple, model_path: str, tfidf_path: str):
-    """Evaluate current saved model against binary rating-derived labels."""
+    """Evaluasi model pada tiga kelas sentimen."""
     if not SKLEARN_READY:
-        return None, "scikit-learn belum terpasang. Jalankan: python -m pip install scikit-learn"
+        return None, "scikit-learn belum terpasang."
+
     try:
         model = joblib.load(model_path)
         tfidf = joblib.load(tfidf_path)
+
         matrix = tfidf.transform(list(content))
-        predicted = np.asarray(model.predict(matrix))
-        # Model expected to return 0/1. Any unexpected label is converted to integer where possible.
-        predicted = pd.to_numeric(pd.Series(predicted), errors="coerce").fillna(0).astype(int).to_numpy()
-        actual = np.asarray(labels, dtype=int)
-        cm = confusion_matrix(actual, predicted, labels=[0, 1])
-        precision, recall, f1, _ = precision_recall_fscore_support(
-            actual, predicted, labels=[0, 1], zero_division=0
+        predicted = model.predict(matrix)
+
+        class_labels = ["Negatif", "Netral", "Positif"]
+        actual = np.asarray(labels)
+        predicted = np.asarray(predicted)
+
+        cm = confusion_matrix(
+            actual, predicted, labels=class_labels
         )
+
+        precision, recall, f1, support = precision_recall_fscore_support(
+            actual,
+            predicted,
+            labels=class_labels,
+            zero_division=0
+        )
+
         return {
             "accuracy": accuracy_score(actual, predicted),
             "cm": cm,
             "precision": precision,
             "recall": recall,
             "f1": f1,
-            "support": np.bincount(actual, minlength=2),
+            "support": support,
         }, None
+
     except Exception as error:
         return None, f"Evaluasi tidak dapat diproses: {error}"
+
 
 
 def make_wordcloud(text: str, colormap: str):
@@ -979,37 +994,26 @@ elif "WordCloud" in menu:
 # ================================================================
 # PAGE: EVALUASI MODEL
 # ================================================================
+
 elif "Evaluasi" in menu:
     hero(
         "Model check",
-        "Uji bagaimana model membaca <span>ulasan CapCut</span>.",
-        "Evaluasi membandingkan hasil prediksi model Naive Bayes dengan label biner yang dibentuk dari rating pengguna: 1–2 negatif dan 4–5 positif. Rating 3 tidak diikutkan.",
-        ["◉ label dari rating", "✦ binary classification", "▤ model Naive Bayes"],
+        "Evaluasi model <span>klasifikasi tiga sentimen</span>.",
+        "Evaluasi model Naive Bayes menggunakan label Negatif, Netral, dan Positif.",
+        ["◉ 3 kelas sentimen", "✦ TF-IDF", "▤ Naive Bayes"],
     )
 
-    binary_df = df[df["sentiment"].isin([0, 1])].copy()
     if model is None or tfidf is None:
-        st.warning(model_error or "Model belum tersedia. Halaman dashboard lain tetap dapat digunakan.")
-        st.markdown(
-            """
-            <div class="empty-card">
-                <div class="result-icon">◉</div>
-                <div class="result-title">Model belum siap dievaluasi</div>
-                <div class="result-text">Pastikan file <b>naive_bayes_model.pkl</b> dan <b>tfidf.pkl</b> ada di folder utama proyek.</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    elif binary_df.empty:
-        st.info("Data biner belum cukup untuk evaluasi model.")
+        st.warning(model_error or "Model belum tersedia.")
     else:
-        with st.spinner("Mengukur performa model pada ulasan CapCut..."):
+        with st.spinner("Mengukur performa model..."):
             evaluation, evaluation_error = evaluate_model(
-                tuple(binary_df["content"].tolist()),
-                tuple(binary_df["sentiment"].tolist()),
+                tuple(df["content"].tolist()),
+                tuple(df["sentiment_label"].tolist()),
                 str(MODEL_PATH),
                 str(TFIDF_PATH),
             )
+
         if evaluation_error:
             st.warning(evaluation_error)
         else:
@@ -1018,87 +1022,112 @@ elif "Evaluasi" in menu:
             recall = evaluation["recall"]
             f1 = evaluation["f1"]
             cm = evaluation["cm"]
+
             m1, m2, m3, m4 = st.columns(4)
+
             with m1:
-                metric_card("◉", f"{accuracy*100:.1f}%", "Accuracy", "prediksi benar", LILAC, "rgba(155,123,255,.10)", "rgba(155,123,255,.28)", "rgba(155,123,255,.32)")
+                metric_card(
+                    "◉", f"{accuracy*100:.1f}%",
+                    "Accuracy", "prediksi benar",
+                    LILAC, "rgba(155,123,255,.10)",
+                    "rgba(155,123,255,.28)", "rgba(155,123,255,.32)"
+                )
+
             with m2:
-                metric_card("✦", f"{precision[1]*100:.1f}%", "Precision", "kelas positif", CYAN, "rgba(68,233,255,.10)", "rgba(68,233,255,.28)", "rgba(68,233,255,.32)")
+                metric_card(
+                    "✦", f"{precision.mean()*100:.1f}%",
+                    "Macro Precision", "rata-rata 3 kelas",
+                    CYAN, "rgba(68,233,255,.10)",
+                    "rgba(68,233,255,.28)", "rgba(68,233,255,.32)"
+                )
+
             with m3:
-                metric_card("↗", f"{recall[1]*100:.1f}%", "Recall", "kelas positif", LIME, "rgba(102,246,177,.10)", "rgba(102,246,177,.28)", "rgba(102,246,177,.32)")
+                metric_card(
+                    "↗", f"{recall.mean()*100:.1f}%",
+                    "Macro Recall", "rata-rata 3 kelas",
+                    LIME, "rgba(102,246,177,.10)",
+                    "rgba(102,246,177,.28)", "rgba(102,246,177,.32)"
+                )
+
             with m4:
-                metric_card("◇", f"{f1[1]*100:.1f}%", "F1-Score", "kelas positif", PINK, "rgba(255,93,204,.10)", "rgba(255,93,204,.28)", "rgba(255,93,204,.32)")
+                metric_card(
+                    "◇", f"{f1.mean()*100:.1f}%",
+                    "Macro F1-Score", "rata-rata 3 kelas",
+                    PINK, "rgba(255,93,204,.10)",
+                    "rgba(255,93,204,.28)", "rgba(255,93,204,.32)"
+                )
 
             section("Confusion Matrix")
-            cc1, cc2 = st.columns([1, 1], gap="large")
-            with cc1:
-                fig, ax = plt.subplots(figsize=(5.6, 4.2))
-                sns.heatmap(
-                    cm,
-                    annot=True,
-                    fmt="d",
-                    cmap="mako",
-                    cbar=False,
-                    linewidths=2,
-                    linecolor=SURFACE,
-                    ax=ax,
-                    annot_kws={"size": 13, "weight": "bold", "color": TEXT},
-                )
-                ax.set_xlabel("Prediksi model", fontsize=9, labelpad=10)
-                ax.set_ylabel("Label rating", fontsize=9, labelpad=10)
-                ax.set_xticklabels(["Negatif", "Positif"], fontsize=8)
-                ax.set_yticklabels(["Negatif", "Positif"], fontsize=8, rotation=0)
-                fig.tight_layout()
-                st.pyplot(fig, use_container_width=True)
-            with cc2:
-                tn, fp, fn, tp = cm.ravel()
-                st.markdown(
-                    f"""
-                    <div class="insight" style="--accent:{LIME};"><strong>✓ True Positive — {tp:,}</strong>Ulasan positif yang berhasil dikenali sebagai positif oleh model.</div>
-                    <div class="insight" style="--accent:{CYAN};"><strong>✓ True Negative — {tn:,}</strong>Ulasan negatif yang berhasil dikenali sebagai negatif oleh model.</div>
-                    <div class="insight" style="--accent:{PINK};"><strong>△ False Positive — {fp:,}</strong>Ulasan negatif yang terprediksi positif.</div>
-                    <div class="insight" style="--accent:{CORAL};"><strong>△ False Negative — {fn:,}</strong>Ulasan positif yang terprediksi negatif.</div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+
+            fig, ax = plt.subplots(figsize=(6, 5))
+            sns.heatmap(
+                cm,
+                annot=True,
+                fmt="d",
+                cmap="mako",
+                cbar=False,
+                linewidths=2,
+                linecolor=SURFACE,
+                xticklabels=["Negatif", "Netral", "Positif"],
+                yticklabels=["Negatif", "Netral", "Positif"],
+                ax=ax,
+            )
+
+            ax.set_xlabel("Prediksi Model")
+            ax.set_ylabel("Label Aktual")
+            fig.tight_layout()
+            st.pyplot(fig, use_container_width=True)
 
             section("Ringkasan Per Kelas")
+
             report_df = pd.DataFrame({
-                "Kelas": ["Negatif", "Positif"],
-                "Precision": [f"{precision[0]*100:.1f}%", f"{precision[1]*100:.1f}%"],
-                "Recall": [f"{recall[0]*100:.1f}%", f"{recall[1]*100:.1f}%"],
-                "F1-Score": [f"{f1[0]*100:.1f}%", f"{f1[1]*100:.1f}%"],
+                "Kelas": ["Negatif", "Netral", "Positif"],
+                "Precision": [f"{v*100:.1f}%" for v in precision],
+                "Recall": [f"{v*100:.1f}%" for v in recall],
+                "F1-Score": [f"{v*100:.1f}%" for v in f1],
                 "Support": evaluation["support"],
             })
-            st.dataframe(report_df, use_container_width=True, hide_index=True)
-            st.caption("Catatan: evaluasi ini mengukur performa file model saat diuji pada data ulasan CapCut. Untuk hasil penelitian final, gunakan model yang dilatih dari data CapCut.")
 
+            st.dataframe(
+                report_df,
+                use_container_width=True,
+                hide_index=True,
+            )
 
 # ================================================================
 # PAGE: PREDICTION
 # ================================================================
+
 elif "Prediksi" in menu:
     hero(
         "Text to insight",
-        "Ubah satu ulasan menjadi <span>pembacaan sentimen</span>.",
-        "Masukkan ulasan terkait CapCut. Model akan memproses teks menggunakan TF-IDF dan mengembalikan prediksi sentimen beserta tingkat keyakinannya.",
-        ["✦ TF-IDF vectorizer", "◉ Naive Bayes", "↗ instant prediction"],
+        "Kenali <span>sentimen ulasan CapCut</span>.",
+        "Masukkan ulasan pengguna untuk mengetahui apakah sentimennya negatif, netral, atau positif.",
+        ["✦ TF-IDF", "◉ Naive Bayes", "↗ 3 kelas sentimen"],
     )
 
-    # Callback wajib dipakai agar contoh cepat dapat mengisi text area
-    # sebelum widget `prediction_text` dibuat pada setiap rerun Streamlit.
     def set_prediction_text(value: str):
         st.session_state["prediction_text"] = value
 
     input_col, result_col = st.columns([1, 1], gap="large")
+
     with input_col:
-        st.markdown('<div class="panel-label" style="margin:0 0 8px;">Contoh cepat</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="panel-label">Contoh cepat</div>',
+            unsafe_allow_html=True
+        )
+
         quick_examples = [
-            ("✦ Fitur lengkap", "Fitur editnya lengkap, efeknya bagus, dan mudah digunakan."),
-            ("◉ Aplikasi error", "Aplikasinya sering force close saat proses edit dan ekspor video."),
-            ("◇ Butuh perbaikan", "Bagus untuk edit video, tetapi beberapa fitur premium terlalu mahal."),
+            ("✦ Positif", "Aplikasi CapCut sangat bagus dan mudah digunakan."),
+            ("◉ Negatif", "Aplikasi sering error dan gagal menyimpan video."),
+            ("◇ Netral", "Aplikasi ini memiliki fitur edit video."),
         ]
+
         ex1, ex2, ex3 = st.columns(3)
-        for holder, (label, example_text) in zip([ex1, ex2, ex3], quick_examples):
+
+        for holder, (label, example_text) in zip(
+            [ex1, ex2, ex3], quick_examples
+        ):
             with holder:
                 st.button(
                     label,
@@ -1111,84 +1140,91 @@ elif "Prediksi" in menu:
         review = st.text_area(
             "Tulis ulasan CapCut",
             key="prediction_text",
-            placeholder="Contoh: Fitur editnya lengkap dan hasil ekspornya bagus sekali.",
+            placeholder="Masukkan ulasan di sini...",
             height=190,
         )
-        predict_button = st.button("Analisis Sentimen ✦", use_container_width=True)
+
+        predict_button = st.button(
+            "Analisis Sentimen ✦",
+            use_container_width=True
+        )
 
     with result_col:
         if model is None or tfidf is None:
-            st.markdown(
-                """
-                <div class="empty-card">
-                    <div class="result-icon">◌</div>
-                    <div class="result-title">Prediksi belum tersedia</div>
-                    <div class="result-text">Tambahkan file model dan TF-IDF untuk mengaktifkan klasifikasi otomatis.</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+            st.warning(model_error or "Model belum tersedia.")
+
         elif predict_button and review.strip():
             try:
                 vector = tfidf.transform([review])
-                prediction = int(model.predict(vector)[0])
+                prediction = str(model.predict(vector)[0])
+
                 probabilities = model.predict_proba(vector)[0]
-                # Ideally class order is [0, 1]. Map dynamically when supported.
-                model_classes = list(getattr(model, "classes_", [0, 1]))
-                probability_map = {int(label): float(prob) for label, prob in zip(model_classes, probabilities)}
-                neg_probability = probability_map.get(0, 0.0)
-                pos_probability = probability_map.get(1, 0.0)
-                confidence = max(neg_probability, pos_probability) * 100
-                is_positive = prediction == 1
-                result_color = LIME if is_positive else CORAL
-                result_bg = "rgba(102,246,177,.10)" if is_positive else "rgba(255,113,131,.10)"
-                result_border = "rgba(102,246,177,.35)" if is_positive else "rgba(255,113,131,.35)"
-                result_icon = "✦" if is_positive else "◉"
-                result_label = "Sentimen Positif" if is_positive else "Sentimen Negatif"
-                result_message = (
-                    "Nada ulasan cenderung mendukung dan menunjukkan pengalaman pengguna yang baik."
-                    if is_positive else
-                    "Nada ulasan cenderung mengarah pada keluhan atau pengalaman pengguna yang kurang baik."
-                )
+                model_classes = list(model.classes_)
+
+                probability_map = {
+                    str(label): float(prob)
+                    for label, prob in zip(model_classes, probabilities)
+                }
+
+                labels = ["Negatif", "Netral", "Positif"]
+                colors = [CORAL, AMBER, LIME]
+
+                result_color = sentiment_color(prediction)
+                result_message = {
+                    "Negatif": "Ulasan menunjukkan pengalaman yang kurang baik.",
+                    "Netral": "Ulasan menunjukkan tanggapan yang cenderung netral.",
+                    "Positif": "Ulasan menunjukkan pengalaman yang baik.",
+                }.get(prediction, "Sentimen berhasil diprediksi.")
+
+                confidence = probability_map.get(prediction, 0) * 100
+
                 st.markdown(
                     f"""
-                    <div class="result-card" style="--result-color:{result_color}; --result-bg:{result_bg}; --result-border:{result_border};">
-                        <div class="result-icon">{result_icon}</div>
-                        <div class="result-title">{result_label}</div>
-                        <div class="result-text">{result_message}</div>
+                    <div class="result-card">
+                        <div class="result-icon"
+                             style="--result-color:{result_color};">
+                            ✦
+                        </div>
+                        <div class="result-title"
+                             style="color:{result_color};">
+                            Sentimen {prediction}
+                        </div>
+                        <div class="result-text">
+                            {result_message}
+                        </div>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
-                st.markdown(f'<div class="panel-label" style="margin:16px 0 6px;">Keyakinan model <span style="float:right; color:{TEXT};">{confidence:.1f}%</span></div>', unsafe_allow_html=True)
-                st.progress(min(max(confidence / 100, 0), 1))
-                fig, ax = plt.subplots(figsize=(6.2, 1.65))
-                labels = ["Negatif", "Positif"]
-                values = [neg_probability * 100, pos_probability * 100]
-                bars = ax.barh(labels, values, color=[CORAL, LIME], edgecolor="none", height=.48)
+
+                st.markdown(
+                    f"**Tingkat keyakinan model: {confidence:.1f}%**"
+                )
+                st.progress(confidence / 100)
+
+                fig, ax = plt.subplots(figsize=(6, 2.5))
+
+                values = [
+                    probability_map.get(label, 0) * 100
+                    for label in labels
+                ]
+
+                ax.barh(labels, values, color=colors)
                 ax.set_xlim(0, 100)
-                ax.set_xlabel("Probabilitas (%)", fontsize=8)
-                ax.spines[["top", "right", "bottom"]].set_visible(False)
-                ax.tick_params(labelsize=8)
-                for bar, value in zip(bars, values):
-                    ax.text(min(value + 1.5, 95), bar.get_y() + bar.get_height()/2, f"{value:.1f}%", va="center", fontsize=8, color=TEXT, fontweight="bold")
+                ax.set_xlabel("Probabilitas (%)")
+                ax.set_title("Probabilitas Setiap Sentimen")
                 fig.tight_layout()
+
                 st.pyplot(fig, use_container_width=True)
+
             except Exception as error:
-                st.error(f"Prediksi tidak dapat diproses: {error}")
+                st.error(f"Prediksi gagal: {error}")
+
         elif predict_button:
             st.warning("Masukkan ulasan terlebih dahulu.")
+
         else:
-            st.markdown(
-                """
-                <div class="empty-card">
-                    <div class="result-icon">✦</div>
-                    <div class="result-title">Siap membaca sentimen</div>
-                    <div class="result-text">Tulis ulasan di panel sebelah kiri, lalu pilih Analisis Sentimen untuk melihat hasilnya.</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+            st.info("Masukkan ulasan untuk memulai prediksi.")
 
 
 # ================================================================
