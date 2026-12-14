@@ -29,8 +29,15 @@ st.set_page_config(
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_PATH = ROOT_DIR / "data" / "DataCapcut_3kelas.csv"
-MODEL_PATH = ROOT_DIR / "naive_bayes_model.pkl"
-TFIDF_PATH = ROOT_DIR / "tfidf.pkl"
+MODEL_DIR = ROOT_DIR / "models"
+MODEL_PATHS = {
+    "Naive Bayes": MODEL_DIR / "naive_bayes.pkl",
+    "SVM": MODEL_DIR / "svm.pkl",
+    "Logistic Regression": MODEL_DIR / "logistic_regression.pkl",
+    "Random Forest": MODEL_DIR / "random_forest.pkl",
+}
+TFIDF_PATH = MODEL_DIR / "tfidf_all.pkl"
+TEST_DATA_PATH = MODEL_DIR / "test_data.csv"
 
 # Cinematic dark palette + luminous creative accents
 INK = "#07080D"
@@ -737,7 +744,26 @@ except Exception as exc:
     st.error(f"Tidak dapat membaca dataset: {exc}")
     st.stop()
 
-model, tfidf, model_error = load_model(str(MODEL_PATH), str(TFIDF_PATH))
+# Muat seluruh model yang sudah dilatih
+loaded_models = {}
+model_errors = {}
+for model_name, model_path in MODEL_PATHS.items():
+    loaded_model, loaded_tfidf, load_error = load_model(str(model_path), str(TFIDF_PATH))
+    if loaded_model is not None and loaded_tfidf is not None:
+        loaded_models[model_name] = loaded_model
+    else:
+        model_errors[model_name] = load_error
+
+# Model default untuk status sistem dan kompatibilitas bagian dashboard lama
+model = loaded_models.get("Naive Bayes")
+tfidf = joblib.load(TFIDF_PATH) if TFIDF_PATH.exists() else None
+model_error = None if loaded_models else "Tidak ada model yang berhasil dimuat."
+
+# Data testing yang sama dengan proses training
+try:
+    test_df = pd.read_csv(TEST_DATA_PATH) if TEST_DATA_PATH.exists() else pd.DataFrame()
+except Exception:
+    test_df = pd.DataFrame()
 
 counts = df["sentiment_label"].value_counts().reindex(["Positif", "Netral", "Negatif"], fill_value=0)
 total = int(len(df))
@@ -783,7 +809,7 @@ with st.sidebar:
         f"""
         <div class="side-foot">
             <div style="color:{CYAN}; font-weight:700;">{model_status}</div>
-            TF-IDF · Naive Bayes · Google Play Reviews<br>
+            TF-IDF · 4 Model ML · Google Play Reviews<br>
             CapCut Sentiment Studio
         </div>
         """,
@@ -991,109 +1017,158 @@ elif "WordCloud" in menu:
                     st.pyplot(fig2, use_container_width=True)
 
 
+
 # ================================================================
 # PAGE: EVALUASI MODEL
 # ================================================================
 
 elif "Evaluasi" in menu:
+
     hero(
-        "Model check",
-        "Evaluasi model <span>klasifikasi tiga sentimen</span>.",
-        "Evaluasi model Naive Bayes menggunakan label Negatif, Netral, dan Positif.",
-        ["◉ 3 kelas sentimen", "✦ TF-IDF", "▤ Naive Bayes"],
+        "Model performance",
+        "Perbandingan <span>empat model klasifikasi</span>.",
+        "Evaluasi akhir menggunakan data testing untuk mengukur performa setiap algoritma.",
+        ["◉ Data Testing", "✦ TF-IDF", "▤ 4 Algoritma"],
     )
 
-    if model is None or tfidf is None:
-        st.warning(model_error or "Model belum tersedia.")
+    # Lokasi file hasil evaluasi
+    RESULT_PATH = MODEL_DIR / "hasil_evaluasi_testing.csv"
+    VISUAL_DIR = MODEL_DIR / "visualisasi"
+
+    if not RESULT_PATH.exists():
+
+        st.warning(
+            "File hasil evaluasi belum ditemukan. "
+            "Jalankan train_models.py terlebih dahulu."
+        )
+
     else:
-        with st.spinner("Mengukur performa model..."):
-            evaluation, evaluation_error = evaluate_model(
-                tuple(df["content"].tolist()),
-                tuple(df["sentiment_label"].tolist()),
-                str(MODEL_PATH),
-                str(TFIDF_PATH),
-            )
 
-        if evaluation_error:
-            st.warning(evaluation_error)
+        results_df = pd.read_csv(RESULT_PATH)
+
+        # Tabel perbandingan
+        section("Perbandingan Performa Empat Model")
+
+        display_df = results_df.copy()
+
+        metric_columns = [
+            "Accuracy",
+            "Precision_Macro",
+            "Recall_Macro",
+            "F1_Macro",
+            "F1_Weighted"
+        ]
+
+        for col in metric_columns:
+            display_df[col] = display_df[col] * 100
+
+        display_df = display_df.rename(columns={
+            "Precision_Macro": "Precision Macro",
+            "Recall_Macro": "Recall Macro",
+            "F1_Macro": "F1 Macro",
+            "F1_Weighted": "F1 Weighted",
+            "ROC_AUC": "ROC-AUC"
+        })
+
+        st.dataframe(
+            display_df.round(2),
+            use_container_width=True,
+            hide_index=True
+        )
+
+        # Model terbaik berdasarkan F1 Macro
+        best_model = results_df.sort_values(
+            "F1_Macro",
+            ascending=False
+        ).iloc[0]
+
+        st.success(
+            f"Model terbaik berdasarkan F1 Macro: "
+            f"{best_model['Model']} "
+            f"({best_model['F1_Macro'] * 100:.2f}%)"
+        )
+
+        # Grafik perbandingan
+        section("Grafik Perbandingan Model")
+
+        chart_df = results_df.set_index("Model")[
+            ["Accuracy", "F1_Macro", "F1_Weighted"]
+        ] * 100
+
+        chart_df = chart_df.rename(columns={
+            "F1_Macro": "F1 Macro",
+            "F1_Weighted": "F1 Weighted"
+        })
+
+        st.bar_chart(
+            chart_df,
+            use_container_width=True
+        )
+
+        # Pilihan model untuk confusion matrix
+        section("Confusion Matrix")
+
+        selected_model = st.selectbox(
+            "Pilih model:",
+            results_df["Model"].tolist()
+        )
+
+        filename = selected_model.lower().replace(" ", "_")
+
+        cm_path = (
+            VISUAL_DIR /
+            f"confusion_matrix_{filename}.png"
+        )
+
+        if cm_path.exists():
+            st.image(
+                str(cm_path),
+                caption=f"Confusion Matrix - {selected_model}",
+                use_container_width=True
+            )
         else:
-            accuracy = evaluation["accuracy"]
-            precision = evaluation["precision"]
-            recall = evaluation["recall"]
-            f1 = evaluation["f1"]
-            cm = evaluation["cm"]
+            st.warning("Gambar Confusion Matrix belum ditemukan.")
 
-            m1, m2, m3, m4 = st.columns(4)
+        # ROC Curve
+        section("ROC Curve - Perbandingan Empat Model")
 
-            with m1:
-                metric_card(
-                    "◉", f"{accuracy*100:.1f}%",
-                    "Accuracy", "prediksi benar",
-                    LILAC, "rgba(155,123,255,.10)",
-                    "rgba(155,123,255,.28)", "rgba(155,123,255,.32)"
-                )
+        roc_path = VISUAL_DIR / "roc_curve_perbandingan.png"
 
-            with m2:
-                metric_card(
-                    "✦", f"{precision.mean()*100:.1f}%",
-                    "Macro Precision", "rata-rata 3 kelas",
-                    CYAN, "rgba(68,233,255,.10)",
-                    "rgba(68,233,255,.28)", "rgba(68,233,255,.32)"
-                )
-
-            with m3:
-                metric_card(
-                    "↗", f"{recall.mean()*100:.1f}%",
-                    "Macro Recall", "rata-rata 3 kelas",
-                    LIME, "rgba(102,246,177,.10)",
-                    "rgba(102,246,177,.28)", "rgba(102,246,177,.32)"
-                )
-
-            with m4:
-                metric_card(
-                    "◇", f"{f1.mean()*100:.1f}%",
-                    "Macro F1-Score", "rata-rata 3 kelas",
-                    PINK, "rgba(255,93,204,.10)",
-                    "rgba(255,93,204,.28)", "rgba(255,93,204,.32)"
-                )
-
-            section("Confusion Matrix")
-
-            fig, ax = plt.subplots(figsize=(6, 5))
-            sns.heatmap(
-                cm,
-                annot=True,
-                fmt="d",
-                cmap="mako",
-                cbar=False,
-                linewidths=2,
-                linecolor=SURFACE,
-                xticklabels=["Negatif", "Netral", "Positif"],
-                yticklabels=["Negatif", "Netral", "Positif"],
-                ax=ax,
+        if roc_path.exists():
+            st.image(
+                str(roc_path),
+                caption="ROC Curve empat model menggunakan data testing",
+                use_container_width=True
             )
+        else:
+            st.warning("Gambar ROC Curve belum ditemukan.")
 
-            ax.set_xlabel("Prediksi Model")
-            ax.set_ylabel("Label Aktual")
-            fig.tight_layout()
-            st.pyplot(fig, use_container_width=True)
+        # Penjelasan evaluasi
+        section("Interpretasi Hasil")
 
-            section("Ringkasan Per Kelas")
+        st.markdown(
+            """
+            Evaluasi dilakukan menggunakan data testing yang sama
+            untuk seluruh algoritma. Nilai Accuracy menunjukkan
+            ketepatan prediksi secara keseluruhan, sedangkan
+            Precision, Recall, dan F1-Score digunakan untuk
+            menilai kemampuan model dalam mengenali setiap kelas
+            sentimen.
 
-            report_df = pd.DataFrame({
-                "Kelas": ["Negatif", "Netral", "Positif"],
-                "Precision": [f"{v*100:.1f}%" for v in precision],
-                "Recall": [f"{v*100:.1f}%" for v in recall],
-                "F1-Score": [f"{v*100:.1f}%" for v in f1],
-                "Support": evaluation["support"],
-            })
+            ROC-AUC digunakan untuk melihat kemampuan model
+            membedakan kelas sentimen. Semakin mendekati nilai 1,
+            semakin baik kemampuan pemisahan kelas model.
+            """
+        )
 
-            st.dataframe(
-                report_df,
-                use_container_width=True,
-                hide_index=True,
-            )
-
+        # Download hasil evaluasi
+        st.download_button(
+            "Download Hasil Evaluasi (.csv)",
+            data=results_df.to_csv(index=False).encode("utf-8-sig"),
+            file_name="hasil_evaluasi_testing.csv",
+            mime="text/csv"
+        )
+        
 # ================================================================
 # PAGE: PREDICTION
 # ================================================================
@@ -1102,9 +1177,20 @@ elif "Prediksi" in menu:
     hero(
         "Text to insight",
         "Kenali <span>sentimen ulasan CapCut</span>.",
-        "Masukkan ulasan pengguna untuk mengetahui apakah sentimennya negatif, netral, atau positif.",
-        ["✦ TF-IDF", "◉ Naive Bayes", "↗ 3 kelas sentimen"],
+        "Pilih algoritma, lalu masukkan ulasan untuk mengetahui sentimennya.",
+        ["✦ TF-IDF", "◉ 4 algoritma", "↗ 3 kelas sentimen"],
     )
+
+    if not loaded_models:
+        st.warning(model_error or "Model belum tersedia.")
+        st.stop()
+
+    selected_prediction_model = st.selectbox(
+        "Pilih model klasifikasi",
+        list(loaded_models.keys()),
+        key="prediction_model",
+    )
+    selected_model = loaded_models[selected_prediction_model]
 
     def set_prediction_text(value: str):
         st.session_state["prediction_text"] = value
@@ -1150,16 +1236,13 @@ elif "Prediksi" in menu:
         )
 
     with result_col:
-        if model is None or tfidf is None:
-            st.warning(model_error or "Model belum tersedia.")
-
-        elif predict_button and review.strip():
+        if predict_button and review.strip():
             try:
                 vector = tfidf.transform([review])
-                prediction = str(model.predict(vector)[0])
+                prediction = str(selected_model.predict(vector)[0])
 
-                probabilities = model.predict_proba(vector)[0]
-                model_classes = list(model.classes_)
+                probabilities = selected_model.predict_proba(vector)[0]
+                model_classes = list(selected_model.classes_)
 
                 probability_map = {
                     str(label): float(prob)
@@ -1197,6 +1280,7 @@ elif "Prediksi" in menu:
                     unsafe_allow_html=True,
                 )
 
+                st.caption(f"Model yang digunakan: {selected_prediction_model}")
                 st.markdown(
                     f"**Tingkat keyakinan model: {confidence:.1f}%**"
                 )
@@ -1329,7 +1413,7 @@ elif "Tentang" in menu:
                 <ul>
                     <li>Input ulasan pengguna</li>
                     <li>Representasi teks dengan <b style="color:{TEXT};">TF-IDF</b></li>
-                    <li>Klasifikasi menggunakan <b style="color:{TEXT};">Multinomial Naive Bayes</b></li>
+                    <li>Klasifikasi menggunakan <b style="color:{TEXT};">Naive Bayes, SVM, Logistic Regression, dan Random Forest</b></li>
                     <li>Visualisasi distribusi, Word Cloud, serta tabel eksplorasi</li>
                 </ul>
             </div>
@@ -1337,7 +1421,7 @@ elif "Tentang" in menu:
             unsafe_allow_html=True,
         )
     with b2:
-        status = "Siap dipakai" if model is not None else "Perlu memuat ulang file model"
+        status = f"{len(loaded_models)} model siap dipakai" if loaded_models else "Perlu memuat ulang file model"
         color = LIME if model is not None else CORAL
         st.markdown(
             f"""
